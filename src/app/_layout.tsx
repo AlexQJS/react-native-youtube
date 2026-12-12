@@ -20,7 +20,6 @@ import {
   useSafeAreaInsets,
 } from 'react-native-safe-area-context';
 import { PersistentPlayerHost } from '../components/PersistentPlayerHost';
-import { SplashScreen as BrandSplashScreen } from '../components/SplashScreen';
 import { config } from '../config/config';
 import { PlayerProvider, usePlayer } from '../context/PlayerContext';
 import { useThemeColors } from '../hooks/useThemeColors';
@@ -288,7 +287,6 @@ function AppShell() {
 
 export default function RootLayout() {
   const [isAppReady, setIsAppReady] = useState(false);
-  const [isSplashVisible, setIsSplashVisible] = useState(true);
   const hasHiddenNativeSplashRef = useRef(false);
 
   const hideNativeSplash = useCallback(() => {
@@ -394,12 +392,6 @@ export default function RootLayout() {
       <PlayerProvider>
         <View style={styles.outerRoot} onLayout={handleRootLayout}>
           <AppShell />
-          {isSplashVisible && (
-            <BrandSplashScreen
-              isReady={isAppReady}
-              onFinish={() => setIsSplashVisible(false)}
-            />
-          )}
         </View>
       </PlayerProvider>
     </SafeAreaProvider>

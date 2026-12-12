@@ -58,16 +58,6 @@ export const config = {
     version: '1.0.0',
   },
 
-  splash: {
-    brandName: 'Video Feed',
-    tagline: 'Tus canales favoritos de YouTube',
-    backgroundColor: '#39b19bff',
-    accentColor: '#FFFFFF',
-    textColor: '#FFFFFF',
-    logoSize: 136,
-    durationMs: 1300,
-    fadeOutDurationMs: 350,
-  },
 
   theme: {
     defaultMode: 'dark' as 'light' | 'dark',
