@@ -7,11 +7,6 @@
     "icon": "./assets/icon.png",
     "scheme": "youtubefeed",
     "userInterfaceStyle": "automatic",
-    "splash": {
-      "image": "./assets/splash-icon.png",
-      "resizeMode": "contain",
-      "backgroundColor": "#39b19b"
-    },
     "ios": {
       "supportsTablet": true,
       "bundleIdentifier": "com.youtubefeed.app"
@@ -30,7 +25,16 @@
     },
     "plugins": [
       "expo-router",
-      "./plugins/withDeviceLock"
+      "./plugins/withDeviceLock",
+      [
+        "expo-splash-screen",
+        {
+          "image": "./assets/splash-icon.png",
+          "imageWidth": 200,
+          "resizeMode": "contain",
+          "backgroundColor": "#39b19b"
+        }
+      ]
     ],
     "experiments": {
       "typedRoutes": false
