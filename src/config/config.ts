@@ -177,6 +177,18 @@ export const config = {
     shortsColumns: 2,
     /** Duración máxima (segundos) para clasificar un vídeo como Short cuando hay duración disponible */
     shortsMaxDurationSeconds: 60,
+    /** Vídeos que se montan en la lista en cada página (paginación al hacer scroll) */
+    pageSize: 12,
+    /** Canales que se consultan a la vez al cargar el feed (evita saturar la red) */
+    channelConcurrency: 4,
+    /** Tiempo máximo (ms) que se espera a YouTube antes de dar la petición por fallida */
+    requestTimeoutMs: 12000,
+    /**
+     * Tiempo máximo (ms) que la carga inicial espera al enriquecimiento con
+     * duraciones; si tarda más, el feed se muestra ya y las duraciones
+     * llegan después sin bloquear la pantalla.
+     */
+    enrichmentWaitMs: 1200,
   },
 
   history: {

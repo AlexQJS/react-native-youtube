@@ -167,7 +167,7 @@ describe('Recommended Feed & Feed Top Tabs ("Following" / "Feed")', () => {
 
       const serviceSpy = jest.spyOn(youtubeService, 'getRecommendedVideos');
 
-      const { result } = renderHook(() =>
+      const { result } = await renderHook(() =>
         useRecommendedFeed(sampleFavorites, sampleHistory)
       );
 
@@ -198,7 +198,7 @@ describe('Recommended Feed & Feed Top Tabs ("Following" / "Feed")', () => {
           new YouTubeAppError('Error de red', 'NETWORK_ERROR', true)
         );
 
-      const { result } = renderHook(() =>
+      const { result } = await renderHook(() =>
         useRecommendedFeed(sampleFavorites, sampleHistory)
       );
 
@@ -239,7 +239,7 @@ describe('Recommended Feed & Feed Top Tabs ("Following" / "Feed")', () => {
     it('muestra ambas pestañas ("Following" y "Feed") en la parte superior con "Following" activa por defecto', async () => {
       await storage.saveFavorites(sampleFavorites);
 
-      const { getByTestId, queryByTestId } = render(
+      const { getByTestId, queryByTestId } = await render(
         <PlayerProvider>
           <FeedScreen />
         </PlayerProvider>
@@ -264,7 +264,7 @@ describe('Recommended Feed & Feed Top Tabs ("Following" / "Feed")', () => {
     it('permite cambiar a la pestaña "Feed" y muestra los vídeos recomendados', async () => {
       await storage.saveFavorites(sampleFavorites);
 
-      const { getByTestId, queryByTestId } = render(
+      const { getByTestId, queryByTestId } = await render(
         <PlayerProvider>
           <FeedScreen />
         </PlayerProvider>
@@ -302,7 +302,7 @@ describe('Recommended Feed & Feed Top Tabs ("Following" / "Feed")', () => {
       // 0 favoritos
       await storage.saveFavorites([]);
 
-      const { getByTestId, queryByTestId } = render(
+      const { getByTestId, queryByTestId } = await render(
         <PlayerProvider>
           <FeedScreen />
         </PlayerProvider>

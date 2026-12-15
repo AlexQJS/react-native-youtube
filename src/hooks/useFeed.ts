@@ -2,6 +2,7 @@ import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { storage } from '../services/storage';
 import { youtubeService } from '../services/youtube';
 import { FavoriteChannel, VideoItem, YouTubeAppError } from '../types/youtube';
+import { dedupeVideos } from '../utils/feed';
 
 export interface UseFeedReturn {
   videos: VideoItem[];
@@ -16,9 +17,13 @@ export interface UseFeedReturn {
 /**
  * Hook para gestionar el Feed de vídeos de los canales favoritos:
  * - Utiliza caché local para evitar peticiones innecesarias al cambiar de pestaña.
+ * - Pinta resultados parciales en cuanto responde cada canal, sin esperar
+ *   al más lento, y las duraciones llegan después si tardan.
  * - Soporta pull-to-refresh (forzando actualización).
  * - Si hay un fallo de red pero existen datos en caché, muestra los datos locales
  *   e informa mediante `isOfflineData = true`.
+ * - Una guarda de generación impide que una petición antigua (p. ej. de
+ *   unos favoritos ya cambiados) sobrescriba el resultado de la nueva.
  */
 export function useFeed(favorites: FavoriteChannel[], favoritesLoading = false): UseFeedReturn {
   const signature = useMemo(
@@ -65,12 +70,26 @@ export function useFeed(favorites: FavoriteChannel[], favoritesLoading = false):
   const lastLoadedSignatureRef = useRef<string | null>(
     hasInitialReadyCache ? signature : null
   );
+  // Cada carga nueva invalida los resultados de las anteriores.
+  const generationRef = useRef(0);
+  const mountedRef = useRef(true);
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+      generationRef.current += 1;
+    };
+  }, []);
 
   const fetchFeed = useCallback(
     async (forceRefresh = false) => {
       if (favoritesLoading) {
         return;
       }
+
+      const generation = ++generationRef.current;
+      const isCurrent = () =>
+        mountedRef.current && generationRef.current === generation;
 
       const currentFavorites = favoritesRef.current;
 
@@ -95,8 +114,11 @@ export function useFeed(favorites: FavoriteChannel[], favoritesLoading = false):
 
       // 1. Consultar caché local primero
       const cached = await storage.getFeedCache(signature);
+      if (!isCurrent()) {
+        return;
+      }
       if (cached && cached.videos.length > 0 && !forceRefresh) {
-        setVideos(cached.videos);
+        setVideos(dedupeVideos(cached.videos));
         setLastUpdatedAt(cached.updatedAt);
 
         // Si la caché aún es válida, no lanzamos petición de red
@@ -111,10 +133,31 @@ export function useFeed(favorites: FavoriteChannel[], favoritesLoading = false):
         storage.markInitialFeedReady();
       }
 
-      // 2. Obtener vídeos actualizados desde YouTube
+      // 2. Obtener vídeos actualizados desde YouTube, pintando los
+      // resultados de cada canal en cuanto llegan.
       try {
-        const freshVideos = await youtubeService.getFeedForChannels(currentFavorites);
-        setVideos(freshVideos);
+        const freshVideos = await youtubeService.getFeedForChannels(
+          currentFavorites,
+          undefined,
+          {
+            onPartial: (partialVideos, phase) => {
+              if (!isCurrent() || partialVideos.length === 0) {
+                return;
+              }
+              setVideos(dedupeVideos(partialVideos));
+              setLoading(false);
+              if (phase === 'enriched') {
+                // Las duraciones llegaron tarde: persistir la versión completa.
+                void storage.saveFeedCache(partialVideos, signature);
+                void storage.saveCachedVideos(partialVideos);
+              }
+            },
+          }
+        );
+        if (!isCurrent()) {
+          return;
+        }
+        setVideos(dedupeVideos(freshVideos));
         setIsOfflineData(false);
         const now = Date.now();
         setLastUpdatedAt(now);
@@ -123,6 +166,9 @@ export function useFeed(favorites: FavoriteChannel[], favoritesLoading = false):
         await storage.saveFeedCache(freshVideos, signature);
         await storage.saveCachedVideos(freshVideos);
       } catch (err) {
+        if (!isCurrent()) {
+          return;
+        }
         const appError =
           err instanceof YouTubeAppError
             ? err
@@ -134,7 +180,7 @@ export function useFeed(favorites: FavoriteChannel[], favoritesLoading = false):
 
         // Si tenemos datos en caché, los mantenemos en modo offline/desactualizado
         if (cached && cached.videos.length > 0) {
-          setVideos(cached.videos);
+          setVideos(dedupeVideos(cached.videos));
           setLastUpdatedAt(cached.updatedAt);
           setIsOfflineData(true);
           if (appError.code !== 'NETWORK_ERROR') {
@@ -147,9 +193,11 @@ export function useFeed(favorites: FavoriteChannel[], favoritesLoading = false):
           }
         }
       } finally {
-        setLoading(false);
-        setRefreshing(false);
-        storage.markInitialFeedReady();
+        if (isCurrent()) {
+          setLoading(false);
+          setRefreshing(false);
+          storage.markInitialFeedReady();
+        }
       }
     },
     [favoritesLoading, signature]

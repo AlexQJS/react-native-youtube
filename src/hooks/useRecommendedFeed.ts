@@ -7,15 +7,21 @@ import {
   WatchHistoryItem,
   YouTubeAppError,
 } from '../types/youtube';
+import { appendUniqueVideos, dedupeVideos } from '../utils/feed';
 
 export interface UseRecommendedFeedReturn {
   videos: VideoItem[];
   loading: boolean;
   refreshing: boolean;
+  /** Cargando la siguiente página de recomendados */
+  loadingMore: boolean;
+  /** Quedan más recomendados por traer con loadMore */
+  hasMore: boolean;
   error: YouTubeAppError | null;
   isOfflineData: boolean;
   lastUpdatedAt: number | null;
   refresh: () => Promise<void>;
+  loadMore: () => Promise<void>;
 }
 
 /**
@@ -23,26 +29,38 @@ export interface UseRecommendedFeedReturn {
  * - Recommends videos tailored to user's favorite channels and watch history.
  * - Falls back to trending/popular YouTube content when no history/favorites exist.
  * - Utilizes local cache to prevent redundant network requests.
- * - Supports pull-to-refresh.
+ * - Supports pull-to-refresh and pagination via loadMore (excluye los IDs
+ *   ya mostrados y rota las consultas, sin duplicados ni reordenar la lista).
  * - Displays cached data with isOfflineData flag on network failures.
+ * - `enabled` permite no cargar nada hasta que la pestaña se visita por
+ *   primera vez; antes se lanzaban 4 búsquedas al abrir el feed aunque
+ *   el usuario nunca entrara en esta pestaña.
+ * - Los cambios de historial por ver un vídeo no relanzan la carga ni
+ *   reordenan la lista bajo los pies del usuario; solo lo hacen los
+ *   cambios de favoritos o un refresh manual.
  */
 export function useRecommendedFeed(
   favorites: FavoriteChannel[] = [],
-  history: WatchHistoryItem[] = []
+  history: WatchHistoryItem[] = [],
+  enabled = true
 ): UseRecommendedFeedReturn {
+  const favSignature = useMemo(
+    () =>
+      favorites
+        .slice(0, 3)
+        .map((f) => f.id)
+        .sort()
+        .join(','),
+    [favorites]
+  );
   const signature = useMemo(() => {
-    const favPart = favorites
-      .slice(0, 3)
-      .map((f) => f.id)
-      .sort()
-      .join(',');
     const histPart = history
       .slice(0, 3)
       .map((h) => h.video.id)
       .sort()
       .join(',');
-    return `${favPart}|${histPart}`;
-  }, [favorites, history]);
+    return `${favSignature}|${histPart}`;
+  }, [favSignature, history]);
 
   const initialSyncCache = useMemo(
     () => storage.getSyncRecommendedFeedCache(signature),
@@ -61,6 +79,8 @@ export function useRecommendedFeed(
   );
   const [loading, setLoading] = useState<boolean>(() => !hasInitialReadyCache);
   const [refreshing, setRefreshing] = useState<boolean>(false);
+  const [loadingMore, setLoadingMore] = useState<boolean>(false);
+  const [hasMore, setHasMore] = useState<boolean>(true);
   const [error, setError] = useState<YouTubeAppError | null>(null);
   const [isOfflineData, setIsOfflineData] = useState<boolean>(false);
   const [lastUpdatedAt, setLastUpdatedAt] = useState<number | null>(
@@ -71,32 +91,56 @@ export function useRecommendedFeed(
   favoritesRef.current = favorites;
   const historyRef = useRef<WatchHistoryItem[]>(history);
   historyRef.current = history;
+  const videosRef = useRef<VideoItem[]>(videos);
+  videosRef.current = videos;
+  const signatureRef = useRef(signature);
+  signatureRef.current = signature;
 
-  const lastLoadedSignatureRef = useRef<string | null>(
-    hasInitialReadyCache ? signature : null
+  const lastLoadedFavSignatureRef = useRef<string | null>(
+    hasInitialReadyCache ? favSignature : null
   );
+  const pageRef = useRef(0);
+  const generationRef = useRef(0);
+  const mountedRef = useRef(true);
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+      generationRef.current += 1;
+    };
+  }, []);
 
   const fetchRecommended = useCallback(
     async (forceRefresh = false) => {
+      const generation = ++generationRef.current;
+      const isCurrent = () =>
+        mountedRef.current && generationRef.current === generation;
+      const currentSignature = signatureRef.current;
+
       if (forceRefresh) {
         setRefreshing(true);
-      } else if (lastLoadedSignatureRef.current !== signature) {
+      } else if (lastLoadedFavSignatureRef.current !== favSignature) {
         setLoading(true);
       }
 
       setError(null);
+      pageRef.current = 0;
+      setHasMore(true);
 
       // 1. Check local cache first
-      const cached = await storage.getRecommendedFeedCache(signature);
+      const cached = await storage.getRecommendedFeedCache(currentSignature);
+      if (!isCurrent()) {
+        return;
+      }
       if (cached && cached.videos.length > 0 && !forceRefresh) {
-        setVideos(cached.videos);
+        setVideos(dedupeVideos(cached.videos));
         setLastUpdatedAt(cached.updatedAt);
 
         if (!cached.isStale) {
           setIsOfflineData(false);
           setLoading(false);
           setRefreshing(false);
-          lastLoadedSignatureRef.current = signature;
+          lastLoadedFavSignatureRef.current = favSignature;
           return;
         }
       }
@@ -107,16 +151,22 @@ export function useRecommendedFeed(
           favorites: favoritesRef.current,
           history: historyRef.current,
         });
+        if (!isCurrent()) {
+          return;
+        }
 
-        setVideos(freshVideos);
+        setVideos(dedupeVideos(freshVideos));
         setIsOfflineData(false);
         const now = Date.now();
         setLastUpdatedAt(now);
-        lastLoadedSignatureRef.current = signature;
+        lastLoadedFavSignatureRef.current = favSignature;
 
-        await storage.saveRecommendedFeedCache(freshVideos, signature);
+        await storage.saveRecommendedFeedCache(freshVideos, currentSignature);
         await storage.saveCachedVideos(freshVideos);
       } catch (err) {
+        if (!isCurrent()) {
+          return;
+        }
         const appError =
           err instanceof YouTubeAppError
             ? err
@@ -127,7 +177,7 @@ export function useRecommendedFeed(
               );
 
         if (cached && cached.videos.length > 0) {
-          setVideos(cached.videos);
+          setVideos(dedupeVideos(cached.videos));
           setLastUpdatedAt(cached.updatedAt);
           setIsOfflineData(true);
           if (appError.code !== 'NETWORK_ERROR') {
@@ -140,28 +190,85 @@ export function useRecommendedFeed(
           }
         }
       } finally {
-        setLoading(false);
-        setRefreshing(false);
+        if (isCurrent()) {
+          setLoading(false);
+          setRefreshing(false);
+        }
       }
     },
-    [signature]
+    [favSignature]
   );
 
   useEffect(() => {
+    if (!enabled) {
+      return;
+    }
+    // Solo recargar automáticamente la primera vez o si cambian los
+    // favoritos; el historial cambia al ver vídeos y no debe relanzar
+    // la carga ni reordenar la lista.
+    if (lastLoadedFavSignatureRef.current === favSignature) {
+      setLoading(false);
+      return;
+    }
     fetchRecommended(false);
-  }, [fetchRecommended]);
+  }, [enabled, favSignature, fetchRecommended]);
 
   const refresh = useCallback(async () => {
     await fetchRecommended(true);
   }, [fetchRecommended]);
 
+  const loadMore = useCallback(async () => {
+    if (loadingMore || refreshing || !hasMore) {
+      return;
+    }
+    const generation = generationRef.current;
+    const isCurrent = () =>
+      mountedRef.current && generationRef.current === generation;
+
+    setLoadingMore(true);
+    try {
+      const nextPage = pageRef.current + 1;
+      const moreVideos = await youtubeService.getRecommendedVideos({
+        favorites: favoritesRef.current,
+        history: historyRef.current,
+        excludeIds: videosRef.current.map((video) => video.id),
+        queryOffset: nextPage,
+      });
+      if (!isCurrent()) {
+        return;
+      }
+      pageRef.current = nextPage;
+
+      const merged = appendUniqueVideos(videosRef.current, moreVideos);
+      if (merged === videosRef.current || moreVideos.length === 0) {
+        // La fuente ya no devuelve vídeos nuevos: fin del feed.
+        setHasMore(false);
+      } else {
+        setVideos(merged);
+      }
+    } catch {
+      // Un fallo paginando no debe tumbar la lista ya cargada;
+      // se marca fin para no reintentar en bucle al hacer scroll.
+      if (isCurrent()) {
+        setHasMore(false);
+      }
+    } finally {
+      if (mountedRef.current) {
+        setLoadingMore(false);
+      }
+    }
+  }, [hasMore, loadingMore, refreshing]);
+
   return {
     videos,
-    loading,
+    loading: enabled ? loading : false,
     refreshing,
+    loadingMore,
+    hasMore,
     error,
     isOfflineData,
     lastUpdatedAt,
     refresh,
+    loadMore,
   };
 }

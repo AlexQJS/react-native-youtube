@@ -1,8 +1,8 @@
-import React, { useCallback, useMemo, useState } from 'react';
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
+  ActivityIndicator,
   FlatList,
   ListRenderItemInfo,
-  Platform,
   Pressable,
   RefreshControl,
   StyleSheet,
@@ -34,10 +34,19 @@ export default function FeedScreen() {
   const { openVideo, activeVideo, isMinimized } = usePlayer();
   const { favorites, loading: favoritesLoading } = useFavorites();
   const { history } = useWatchHistory();
-  const { getProgress } = usePlaybackProgress();
+  const { progressMap } = usePlaybackProgress();
 
   // Top Tabs: "Following" (active by default) and "Feed" (recommended videos)
   const [mainTab, setMainTab] = useState<'following' | 'feed'>('following');
+  // La pestaña de recomendados no carga hasta que se visita por primera
+  // vez; después se mantiene montada para conservar su scroll.
+  const [feedTabVisited, setFeedTabVisited] = useState(false);
+  const handleSelectTab = useCallback((tab: 'following' | 'feed') => {
+    if (tab === 'feed') {
+      setFeedTabVisited(true);
+    }
+    setMainTab(tab);
+  }, []);
 
   // Following feed hook
   const {
@@ -59,7 +68,10 @@ export default function FeedScreen() {
     isOfflineData: recommendedIsOffline,
     lastUpdatedAt: recommendedLastUpdatedAt,
     refresh: refreshRecommended,
-  } = useRecommendedFeed(favorites, history);
+    loadingMore: recommendedLoadingMore,
+    hasMore: recommendedHasMore,
+    loadMore: loadMoreRecommended,
+  } = useRecommendedFeed(favorites, history, feedTabVisited);
 
   // Filters for Following tab
   const [selectedChannelId, setSelectedChannelId] = useState<string | null>(null);
@@ -100,6 +112,69 @@ export default function FeedScreen() {
     return recommendedVideos.filter((video) => !video.isShort);
   }, [recommendedVideos, shortsFilterEnabled, recommendedFeedMode]);
 
+  // Paginación de renderizado: se montan pageSize tarjetas y se añaden
+  // más al acercarse al final, en lugar de montar las ~100 de golpe.
+  const [followingVisibleCount, setFollowingVisibleCount] = useState(
+    config.feed.pageSize
+  );
+  const [recommendedVisibleCount, setRecommendedVisibleCount] = useState(
+    config.feed.pageSize
+  );
+  useEffect(() => {
+    setFollowingVisibleCount(config.feed.pageSize);
+  }, [selectedChannelId, feedMode]);
+  useEffect(() => {
+    setRecommendedVisibleCount(config.feed.pageSize);
+  }, [recommendedFeedMode]);
+
+  const visibleFollowingVideos = useMemo(
+    () => filteredVideos.slice(0, followingVisibleCount),
+    [filteredVideos, followingVisibleCount]
+  );
+  const visibleRecommendedVideos = useMemo(
+    () => filteredRecommendedVideos.slice(0, recommendedVisibleCount),
+    [filteredRecommendedVideos, recommendedVisibleCount]
+  );
+
+  const handleFollowingEndReached = useCallback(() => {
+    setFollowingVisibleCount((count) =>
+      count < filteredVideos.length ? count + config.feed.pageSize : count
+    );
+  }, [filteredVideos.length]);
+
+  // Si el usuario llega al final de lo ya traído, se pide la siguiente
+  // página de recomendados a la fuente y se revela al llegar.
+  const recommendedLoadMorePendingRef = useRef(false);
+  const handleRecommendedEndReached = useCallback(() => {
+    if (recommendedVisibleCount < filteredRecommendedVideos.length) {
+      setRecommendedVisibleCount(
+        (count) => count + config.feed.pageSize
+      );
+      return;
+    }
+    if (recommendedHasMore && !recommendedLoadingMore) {
+      recommendedLoadMorePendingRef.current = true;
+      void loadMoreRecommended();
+    }
+  }, [
+    filteredRecommendedVideos.length,
+    loadMoreRecommended,
+    recommendedHasMore,
+    recommendedLoadingMore,
+    recommendedVisibleCount,
+  ]);
+  useEffect(() => {
+    if (
+      recommendedLoadMorePendingRef.current &&
+      filteredRecommendedVideos.length > recommendedVisibleCount
+    ) {
+      recommendedLoadMorePendingRef.current = false;
+      setRecommendedVisibleCount(
+        (count) => count + config.feed.pageSize
+      );
+    }
+  }, [filteredRecommendedVideos.length, recommendedVisibleCount]);
+
   const handleOpenVideo = useCallback(
     (video: VideoItem) => {
       openVideo(video);
@@ -130,26 +205,26 @@ export default function FeedScreen() {
     ({ item }: ListRenderItemInfo<VideoItem>) => (
       <VideoCard
         video={item}
-        progress={getProgress(item.id)}
+        progress={progressMap[item.id] ?? null}
         onPress={handleOpenVideo}
         onPressChannel={handleOpenChannel}
         compact={showShortsOnly}
       />
     ),
-    [getProgress, handleOpenChannel, handleOpenVideo, showShortsOnly]
+    [progressMap, handleOpenChannel, handleOpenVideo, showShortsOnly]
   );
 
   const renderRecommendedVideoItem = useCallback(
     ({ item }: ListRenderItemInfo<VideoItem>) => (
       <VideoCard
         video={item}
-        progress={getProgress(item.id)}
+        progress={progressMap[item.id] ?? null}
         onPress={handleOpenVideo}
         onPressChannel={handleOpenChannel}
         compact={showRecommendedShortsOnly}
       />
     ),
-    [getProgress, handleOpenChannel, handleOpenVideo, showRecommendedShortsOnly]
+    [progressMap, handleOpenChannel, handleOpenVideo, showRecommendedShortsOnly]
   );
 
   const keyExtractor = useCallback((item: VideoItem) => item.id, []);
@@ -406,6 +481,35 @@ export default function FeedScreen() {
 
   const hasMiniPlayer = Boolean(activeVideo && isMinimized);
 
+  const renderListFooter = useCallback(
+    (hasMoreToShow: boolean, isLoadingMore: boolean, total: number) => {
+      if (total === 0) {
+        return undefined;
+      }
+      if (isLoadingMore) {
+        return (
+          <View style={styles.listFooter}>
+            <ActivityIndicator color={colors.primary} />
+            <Text style={[styles.listFooterText, { color: colors.textMuted }]}>
+              Cargando más vídeos…
+            </Text>
+          </View>
+        );
+      }
+      if (!hasMoreToShow) {
+        return (
+          <View style={styles.listFooter}>
+            <Text style={[styles.listFooterText, { color: colors.textMuted }]}>
+              Has llegado al final
+            </Text>
+          </View>
+        );
+      }
+      return undefined;
+    },
+    [colors]
+  );
+
   const renderFollowingContent = () => {
     if (feedLoading && videos.length === 0) {
       return (
@@ -442,7 +546,7 @@ export default function FeedScreen() {
       <FlatList
         key={showShortsOnly ? 'feed-shorts-2col' : 'feed-videos-1col'}
         testID="feed-video-list"
-        data={filteredVideos}
+        data={visibleFollowingVideos}
         numColumns={showShortsOnly ? config.feed.shortsColumns : 1}
         columnWrapperStyle={
           showShortsOnly ? styles.shortsColumnWrapper : undefined
@@ -473,6 +577,14 @@ export default function FeedScreen() {
           hasMiniPlayer && styles.listContentWithMiniPlayer,
           filteredVideos.length === 0 && styles.listContentEmpty,
         ]}
+        onEndReached={handleFollowingEndReached}
+        onEndReachedThreshold={0.4}
+        ListFooterComponent={renderListFooter(
+          followingVisibleCount < filteredVideos.length,
+          false,
+          filteredVideos.length
+        )}
+        maintainVisibleContentPosition={{ minIndexForVisible: 1 }}
         refreshControl={
           <RefreshControl
             refreshing={refreshing}
@@ -481,11 +593,11 @@ export default function FeedScreen() {
             colors={[colors.primary]}
           />
         }
-        initialNumToRender={5}
-        maxToRenderPerBatch={5}
-        windowSize={5}
+        initialNumToRender={6}
+        maxToRenderPerBatch={6}
+        windowSize={7}
         updateCellsBatchingPeriod={50}
-        removeClippedSubviews={Platform.OS !== 'web'}
+        removeClippedSubviews={false}
       />
     );
   };
@@ -517,7 +629,7 @@ export default function FeedScreen() {
             : 'recommended-videos-1col'
         }
         testID="recommended-video-list"
-        data={filteredRecommendedVideos}
+        data={visibleRecommendedVideos}
         numColumns={
           showRecommendedShortsOnly ? config.feed.shortsColumns : 1
         }
@@ -550,6 +662,15 @@ export default function FeedScreen() {
           hasMiniPlayer && styles.listContentWithMiniPlayer,
           filteredRecommendedVideos.length === 0 && styles.listContentEmpty,
         ]}
+        onEndReached={handleRecommendedEndReached}
+        onEndReachedThreshold={0.4}
+        ListFooterComponent={renderListFooter(
+          recommendedVisibleCount < filteredRecommendedVideos.length ||
+            recommendedHasMore,
+          recommendedLoadingMore,
+          filteredRecommendedVideos.length
+        )}
+        maintainVisibleContentPosition={{ minIndexForVisible: 1 }}
         refreshControl={
           <RefreshControl
             refreshing={recommendedRefreshing}
@@ -558,11 +679,11 @@ export default function FeedScreen() {
             colors={[colors.primary]}
           />
         }
-        initialNumToRender={5}
-        maxToRenderPerBatch={5}
-        windowSize={5}
+        initialNumToRender={6}
+        maxToRenderPerBatch={6}
+        windowSize={7}
         updateCellsBatchingPeriod={50}
-        removeClippedSubviews={Platform.OS !== 'web'}
+        removeClippedSubviews={false}
       />
     );
   };
@@ -583,7 +704,7 @@ export default function FeedScreen() {
           testID="feed-tab-following"
           accessibilityRole="tab"
           accessibilityState={{ selected: mainTab === 'following' }}
-          onPress={() => setMainTab('following')}
+          onPress={() => handleSelectTab('following')}
           style={[
             styles.topTabButton,
             mainTab === 'following' && styles.topTabButtonActive,
@@ -621,7 +742,7 @@ export default function FeedScreen() {
           testID="feed-tab-feed"
           accessibilityRole="tab"
           accessibilityState={{ selected: mainTab === 'feed' }}
-          onPress={() => setMainTab('feed')}
+          onPress={() => handleSelectTab('feed')}
           style={[
             styles.topTabButton,
             mainTab === 'feed' && styles.topTabButtonActive,
@@ -655,9 +776,24 @@ export default function FeedScreen() {
       </View>
 
       <View style={styles.tabContentContainer}>
-        {mainTab === 'following'
-          ? renderFollowingContent()
-          : renderRecommendedContent()}
+        <View
+          style={[
+            styles.tabPane,
+            mainTab !== 'following' && styles.tabPaneHidden,
+          ]}
+        >
+          {renderFollowingContent()}
+        </View>
+        {feedTabVisited && (
+          <View
+            style={[
+              styles.tabPane,
+              mainTab !== 'feed' && styles.tabPaneHidden,
+            ]}
+          >
+            {renderRecommendedContent()}
+          </View>
+        )}
       </View>
     </View>
   );
@@ -696,6 +832,21 @@ const styles = StyleSheet.create({
   },
   tabContentContainer: {
     flex: 1,
+  },
+  tabPane: {
+    flex: 1,
+  },
+  tabPaneHidden: {
+    display: 'none',
+  },
+  listFooter: {
+    alignItems: 'center',
+    justifyContent: 'center',
+    gap: config.theme.spacing.sm,
+    paddingVertical: config.theme.spacing.lg,
+  },
+  listFooterText: {
+    fontSize: config.theme.typography.fontSizes.sm,
   },
   contentPadding: {
     paddingHorizontal: config.theme.spacing.lg,

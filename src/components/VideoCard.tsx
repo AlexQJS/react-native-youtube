@@ -1,4 +1,4 @@
-import React, { memo, useState } from 'react';
+import React, { memo, useEffect, useMemo, useState } from 'react';
 import { Image, Pressable, StyleSheet, Text, View } from 'react-native';
 import { Ionicons } from '@expo/vector-icons';
 import { config } from '../config/config';
@@ -31,6 +31,22 @@ function VideoCardComponent({
 }: VideoCardProps) {
   const { colors } = useThemeColors();
   const [imageError, setImageError] = useState(false);
+
+  // Las celdas de FlatList se reciclan: sin esto, un error de imagen de
+  // un vídeo dejaba el fallback puesto en el siguiente vídeo de la celda.
+  useEffect(() => {
+    setImageError(false);
+  }, [video.thumbnail]);
+
+  // En lista no hace falta la miniatura máxima (1280px): hqdefault (480px)
+  // se ve igual en la tarjeta y descarga/decodifica mucho más rápido.
+  const thumbnailUri = useMemo(
+    () =>
+      video.thumbnail
+        ?.replace('/maxresdefault.jpg', '/hqdefault.jpg')
+        .replace('/sddefault.jpg', '/hqdefault.jpg'),
+    [video.thumbnail]
+  );
   const isChannelPressedRef = React.useRef(false);
 
   const handleCardPress = React.useCallback(() => {
@@ -108,11 +124,12 @@ function VideoCardComponent({
           { backgroundColor: colors.surfaceElevated },
         ]}
       >
-        {video.thumbnail && !imageError ? (
+        {thumbnailUri && !imageError ? (
           <Image
-            source={{ uri: video.thumbnail }}
+            source={{ uri: thumbnailUri }}
             style={styles.thumbnail}
             resizeMode="cover"
+            fadeDuration={150}
             onError={() => setImageError(true)}
           />
         ) : (

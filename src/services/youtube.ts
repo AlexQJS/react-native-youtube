@@ -31,6 +31,60 @@ import {
 const inFlightRequests = new Map<string, Promise<any>>();
 
 /**
+ * fetch con timeout: sin esto una petición colgada dejaba el feed
+ * cargando para siempre (sin error ni forma de reintentar).
+ */
+async function fetchWithTimeout(
+  url: string,
+  init: RequestInit = {},
+  timeoutMs: number = config.feed.requestTimeoutMs
+): Promise<Response> {
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), timeoutMs);
+  try {
+    return await fetch(url, { ...init, signal: controller.signal });
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
+/**
+ * Ejecuta tareas con un máximo de concurrencia, conservando el orden
+ * de los resultados. Evita lanzar 2 peticiones por canal favorito
+ * todas a la vez cuando hay muchos canales.
+ */
+async function mapWithConcurrency<T, R>(
+  items: T[],
+  limit: number,
+  task: (item: T, index: number) => Promise<R>,
+  onItemDone?: (result: R, index: number) => void
+): Promise<PromiseSettledResult<R>[]> {
+  const results: PromiseSettledResult<R>[] = new Array(items.length);
+  let nextIndex = 0;
+
+  async function worker(): Promise<void> {
+    while (nextIndex < items.length) {
+      const index = nextIndex;
+      nextIndex += 1;
+      try {
+        const value = await task(items[index], index);
+        results[index] = { status: 'fulfilled', value };
+        onItemDone?.(value, index);
+      } catch (reason) {
+        results[index] = { status: 'rejected', reason };
+      }
+    }
+  }
+
+  const workers = Array.from(
+    { length: Math.max(1, Math.min(limit, items.length)) },
+    () => worker()
+  );
+  await Promise.all(workers);
+  return results;
+}
+
+/**
  * Convierte un ID de canal de YouTube (UC...) al ID de su lista de subidas general (UU...).
  */
 export function channelIdToUploadsPlaylistId(channelId: string): string | null {
@@ -179,7 +233,7 @@ function parseApiError(status: number, body: any): YouTubeAppError {
 async function fetchYouTubeJson<T>(url: string): Promise<T> {
   let response: Response;
   try {
-    response = await fetch(url, {
+    response = await fetchWithTimeout(url, {
       method: 'GET',
       headers: {
         Accept: 'application/json',
@@ -329,7 +383,7 @@ async function searchChannelsWithoutKey(query: string): Promise<FavoriteChannel[
 async function searchVideosWithoutKey(query: string): Promise<VideoItem[]> {
   let response: Response;
   try {
-    response = await fetch('https://www.youtube.com/youtubei/v1/search?prettyPrint=false', {
+    response = await fetchWithTimeout('https://www.youtube.com/youtubei/v1/search?prettyPrint=false', {
       method: 'POST',
       headers: {
         'Content-Type': 'application/json',
@@ -588,7 +642,7 @@ function parseRssXmlEntries(
 async function fetchRssText(url: string): Promise<string> {
   let response: Response;
   try {
-    response = await fetch(url, {
+    response = await fetchWithTimeout(url, {
       method: 'GET',
       headers: {
         Accept: 'application/atom+xml, application/xml, text/xml, */*',
@@ -828,40 +882,39 @@ async function enrichVideosWithoutKey(videos: VideoItem[]): Promise<VideoItem[]>
     // Ignorar si storage no está disponible
   }
 
-  // 2. Comprobar si existen detalles en caché individual
-  for (const v of needsDuration) {
-    if (durationMap.has(v.id)) continue;
-    try {
-      const cached = await storage.getCachedVideo(v.id);
-      if (cached?.durationSeconds && cached.durationSeconds > 0) {
-        durationMap.set(v.id, {
-          durationSeconds: cached.durationSeconds,
-          durationFormatted:
-            cached.durationFormatted || formatDuration(cached.durationSeconds),
-        });
-      }
-    } catch {
-      // Ignorar errores de lectura de caché individual
-    }
-  }
+  // 2. Comprobar si existen detalles en caché individual (en paralelo,
+  // antes era una lectura secuencial por vídeo)
+  await Promise.allSettled(
+    needsDuration
+      .filter((v) => !durationMap.has(v.id))
+      .map(async (v) => {
+        const cached = await storage.getCachedVideo(v.id);
+        if (cached?.durationSeconds && cached.durationSeconds > 0) {
+          durationMap.set(v.id, {
+            durationSeconds: cached.durationSeconds,
+            durationFormatted:
+              cached.durationFormatted || formatDuration(cached.durationSeconds),
+          });
+        }
+      })
+  );
 
   // 3. Para los vídeos que todavía no tienen duración, consultar /player
+  // con concurrencia limitada: antes se lanzaban hasta 20 peticiones a la vez.
   const stillMissing = needsDuration
     .filter((v) => !durationMap.has(v.id))
     .slice(0, 20);
 
   if (stillMissing.length > 0) {
-    await Promise.allSettled(
-      stillMissing.map(async (v) => {
-        const seconds = await fetchVideoDurationWithoutKey(v.id);
-        if (seconds && seconds > 0) {
-          durationMap.set(v.id, {
-            durationSeconds: seconds,
-            durationFormatted: formatDuration(seconds),
-          });
-        }
-      })
-    );
+    await mapWithConcurrency(stillMissing, 4, async (v) => {
+      const seconds = await fetchVideoDurationWithoutKey(v.id);
+      if (seconds && seconds > 0) {
+        durationMap.set(v.id, {
+          durationSeconds: seconds,
+          durationFormatted: formatDuration(seconds),
+        });
+      }
+    });
   }
 
   if (durationMap.size === 0) {
@@ -2088,7 +2141,18 @@ export const youtubeService = {
    */
   async getFeedForChannels(
     channels: FavoriteChannel[],
-    apiKeyOverride?: string
+    apiKeyOverride?: string,
+    options?: {
+      /**
+       * Recibe resultados progresivos: 'partial' cada vez que un canal
+       * termina (para pintar el feed sin esperar al canal más lento) y
+       * 'enriched' cuando llegan las duraciones si tardaron demasiado.
+       */
+      onPartial?: (
+        videos: VideoItem[],
+        phase: 'partial' | 'enriched'
+      ) => void;
+    }
   ): Promise<VideoItem[]> {
     if (!channels.length) {
       return [];
@@ -2104,20 +2168,57 @@ export const youtubeService = {
       return existing;
     }
 
+    const buildMerged = (collected: VideoItem[]): VideoItem[] => {
+      const uniqueMap = new Map<string, VideoItem>();
+      for (const video of collected) {
+        if (video.id && !uniqueMap.has(video.id)) {
+          uniqueMap.set(video.id, video);
+        }
+      }
+
+      const sortedAll = Array.from(uniqueMap.values()).sort((a, b) => {
+        const timeA = new Date(a.publishedAt).getTime() || 0;
+        const timeB = new Date(b.publishedAt).getTime() || 0;
+        return timeB - timeA;
+      });
+
+      // Conservamos hasta maxVideos vídeos normales y hasta maxVideos Shorts
+      // para que ninguna pestaña ("Todos" vs "Shorts") quede vacía
+      const normalVideos = sortedAll
+        .filter((v) => !v.isShort)
+        .slice(0, config.feed.maxVideos);
+      const shortVideos = sortedAll
+        .filter((v) => Boolean(v.isShort))
+        .slice(0, config.feed.maxVideos);
+
+      return [...normalVideos, ...shortVideos].sort((a, b) => {
+        const timeA = new Date(a.publishedAt).getTime() || 0;
+        const timeB = new Date(b.publishedAt).getTime() || 0;
+        return timeB - timeA;
+      });
+    };
+
     const requestPromise = (async () => {
       try {
-        const results = await Promise.allSettled(
-          channels.map((channel) => this.getChannelVideos(channel, apiKeyOverride))
+        const collected: VideoItem[] = [];
+        const results = await mapWithConcurrency(
+          channels,
+          config.feed.channelConcurrency,
+          (channel) => this.getChannelVideos(channel, apiKeyOverride),
+          (channelVideos) => {
+            collected.push(...channelVideos);
+            if (options?.onPartial && collected.length > 0) {
+              options.onPartial(buildMerged(collected), 'partial');
+            }
+          }
         );
 
-        const collected: VideoItem[] = [];
         let firstFatalError: YouTubeAppError | null = null;
         let successCount = 0;
 
         for (const res of results) {
           if (res.status === 'fulfilled') {
             successCount++;
-            collected.push(...res.value);
           } else {
             const err = res.reason;
             if (err instanceof YouTubeAppError) {
@@ -2140,35 +2241,28 @@ export const youtubeService = {
           throw firstFatalError;
         }
 
-        const uniqueMap = new Map<string, VideoItem>();
-        for (const video of collected) {
-          if (video.id && !uniqueMap.has(video.id)) {
-            uniqueMap.set(video.id, video);
-          }
+        const merged = buildMerged(collected);
+
+        // El enriquecimiento con duraciones no debe bloquear el feed:
+        // si tarda más de enrichmentWaitMs se devuelve la lista tal cual
+        // y las duraciones llegan después por onPartial('enriched').
+        const enrichment = this.enrichVideosWithDetails(
+          merged,
+          apiKeyOverride
+        ).catch(() => merged);
+        const enriched = await Promise.race([
+          enrichment,
+          new Promise<null>((resolve) =>
+            setTimeout(() => resolve(null), config.feed.enrichmentWaitMs)
+          ),
+        ]);
+        if (enriched) {
+          return enriched;
         }
-
-        const sortedAll = Array.from(uniqueMap.values()).sort((a, b) => {
-          const timeA = new Date(a.publishedAt).getTime() || 0;
-          const timeB = new Date(b.publishedAt).getTime() || 0;
-          return timeB - timeA;
+        enrichment.then((videos) => {
+          options?.onPartial?.(videos, 'enriched');
         });
-
-        // Conservamos hasta maxVideos vídeos normales y hasta maxVideos Shorts
-        // para que ninguna pestaña ("Todos" vs "Shorts") quede vacía
-        const normalVideos = sortedAll
-          .filter((v) => !v.isShort)
-          .slice(0, config.feed.maxVideos);
-        const shortVideos = sortedAll
-          .filter((v) => Boolean(v.isShort))
-          .slice(0, config.feed.maxVideos);
-
-        const merged = [...normalVideos, ...shortVideos].sort((a, b) => {
-          const timeA = new Date(a.publishedAt).getTime() || 0;
-          const timeB = new Date(b.publishedAt).getTime() || 0;
-          return timeB - timeA;
-        });
-
-        return await this.enrichVideosWithDetails(merged, apiKeyOverride);
+        return merged;
       } finally {
         inFlightRequests.delete(requestKey);
       }
@@ -2187,6 +2281,10 @@ export const youtubeService = {
     favorites?: FavoriteChannel[];
     history?: WatchHistoryItem[];
     apiKeyOverride?: string;
+    /** IDs ya mostrados que hay que excluir (paginación sin duplicados) */
+    excludeIds?: string[];
+    /** Desplaza las consultas para traer una página distinta de resultados */
+    queryOffset?: number;
   }): Promise<VideoItem[]> {
     const apiKey = getActiveApiKey(options?.apiKeyOverride);
     const favorites = options?.favorites ?? [];
@@ -2194,7 +2292,8 @@ export const youtubeService = {
 
     const favSig = favorites.slice(0, 3).map((f) => f.id).sort().join(',');
     const histSig = history.slice(0, 3).map((h) => h.video.id).sort().join(',');
-    const requestKey = `recommended:${apiKey ? 'api' : 'nokey'}:${favSig}|${histSig}`;
+    const queryOffset = Math.max(0, options?.queryOffset ?? 0);
+    const requestKey = `recommended:${apiKey ? 'api' : 'nokey'}:${favSig}|${histSig}|page:${queryOffset}`;
 
     const existing = inFlightRequests.get(requestKey);
     if (existing) {
@@ -2240,14 +2339,28 @@ export const youtubeService = {
         }
 
         // 3. Consultas variadas de descubrimiento para garantizar diversidad y nuevos canales
-        const discoveryQueries = [
+        const allDiscoveryQueries = [
           'tendencias',
           'podcast tecnologia',
           'ciencia y curiosidades',
           'resumen documentales',
           'noticias tecnologia',
           'mejores momentos',
+          'historia curiosidades',
+          'videojuegos novedades',
+          'cine y series',
+          'deporte resumen',
+          'musica en directo',
+          'viajes destinos',
         ];
+        // Cada página rota las consultas de descubrimiento para no
+        // devolver siempre los mismos vídeos al paginar.
+        const discoveryQueries = allDiscoveryQueries.map(
+          (_, i) =>
+            allDiscoveryQueries[
+              (i + queryOffset * 3) % allDiscoveryQueries.length
+            ]
+        );
 
         for (const disc of discoveryQueries) {
           if (!queryCandidates.includes(disc)) {
@@ -2256,8 +2369,16 @@ export const youtubeService = {
           if (queryCandidates.length >= 5) break;
         }
 
-        // Ejecutar búsquedas para hasta 4 consultas diferentes en paralelo
-        const selectedQueries = queryCandidates.slice(0, 4);
+        // Ejecutar búsquedas para hasta 4 consultas diferentes en paralelo.
+        // Al paginar se rota el punto de partida para variar los resultados.
+        const rotatedCandidates =
+          queryOffset > 0 && queryCandidates.length > 1
+            ? queryCandidates.map(
+                (_, i) =>
+                  queryCandidates[(i + queryOffset) % queryCandidates.length]
+              )
+            : queryCandidates;
+        const selectedQueries = rotatedCandidates.slice(0, 4);
         const searchPromises: Promise<VideoItem[]>[] = selectedQueries.map((q) =>
           this.searchVideos(q, options?.apiKeyOverride).catch(() => [])
         );
@@ -2297,9 +2418,10 @@ export const youtubeService = {
         const seenIds = new Set<string>();
         const diverseVideos: VideoItem[] = [];
 
-        const completedIds = new Set(
-          history.filter((h) => h.completed).map((h) => h.video.id)
-        );
+        const completedIds = new Set([
+          ...history.filter((h) => h.completed).map((h) => h.video.id),
+          ...(options?.excludeIds ?? []),
+        ]);
 
         for (const video of interleaved) {
           if (!video?.id || seenIds.has(video.id) || completedIds.has(video.id)) {
@@ -2321,8 +2443,9 @@ export const youtubeService = {
         }
 
         // Si no se obtuvo ningún vídeo (por ejemplo, todos estaban completados en historial),
-        // permitir los vídeos manteniendo siempre el límite por canal
-        if (diverseVideos.length === 0) {
+        // permitir los vídeos manteniendo siempre el límite por canal.
+        // Al paginar (excludeIds) no se aplica: devolvería duplicados.
+        if (diverseVideos.length === 0 && !options?.excludeIds?.length) {
           for (const video of interleaved) {
             if (!video?.id || seenIds.has(video.id)) {
               continue;
