@@ -734,6 +734,72 @@ export async function fetchChannelVideosFromRss(
 }
 
 /**
+ * Fotos de perfil de los canales de un lote de vídeos mediante la API Key
+ * oficial, en una sola petición por cada 50 canales distintos (sin una
+ * petición por vídeo). Solo pide los canales cuyo vídeo aún no trae
+ * avatar; si la petición falla devuelve lo que tenga, porque el avatar
+ * nunca debe romper la lista de vídeos.
+ */
+async function fetchChannelThumbnailMap(
+  videos: VideoItem[],
+  apiKey: string
+): Promise<Map<string, string>> {
+  const missingChannelIds = [
+    ...new Set(
+      videos
+        .filter((video) => !video.channelThumbnail && video.channelId)
+        .map((video) => video.channelId)
+    ),
+  ];
+  const thumbnailByChannelId = new Map<string, string>();
+
+  for (let start = 0; start < missingChannelIds.length; start += 50) {
+    const params = new URLSearchParams({
+      part: 'snippet',
+      id: missingChannelIds.slice(start, start + 50).join(','),
+      key: apiKey,
+    });
+    try {
+      const data = await fetchYouTubeJson<YouTubeChannelsResponse>(
+        `${config.api.baseUrl}/channels?${params.toString()}`
+      );
+      for (const item of data.items ?? []) {
+        if (!item.id) continue;
+        const thumbnail = normalizeThumbnailUrl(
+          item.snippet?.thumbnails?.default?.url ??
+            item.snippet?.thumbnails?.medium?.url ??
+            item.snippet?.thumbnails?.high?.url ??
+            ''
+        );
+        if (thumbnail) {
+          thumbnailByChannelId.set(item.id, thumbnail);
+        }
+      }
+    } catch {
+      // Sin avatar para este lote: la tarjeta muestra la inicial.
+    }
+  }
+
+  return thumbnailByChannelId;
+}
+
+function applyChannelThumbnails(
+  videos: VideoItem[],
+  thumbnailByChannelId: Map<string, string>
+): VideoItem[] {
+  if (thumbnailByChannelId.size === 0) {
+    return videos;
+  }
+  return videos.map((video) => {
+    const channelThumbnail =
+      video.channelThumbnail || thumbnailByChannelId.get(video.channelId);
+    return channelThumbnail && channelThumbnail !== video.channelThumbnail
+      ? { ...video, channelThumbnail }
+      : video;
+  });
+}
+
+/**
  * Obtiene los vídeos más populares de YouTube mediante la API Key oficial.
  */
 async function fetchPopularVideosWithKey(apiKey: string): Promise<VideoItem[]> {
@@ -794,7 +860,10 @@ async function fetchPopularVideosWithKey(apiKey: string): Promise<VideoItem[]> {
     });
   }
 
-  return videos;
+  return applyChannelThumbnails(
+    videos,
+    await fetchChannelThumbnailMap(videos, apiKey)
+  );
 }
 
 /**
@@ -1994,6 +2063,7 @@ export const youtubeService = {
           thumbnail,
           channelId: channel.id,
           channelTitle: decodeHtmlEntities(item.snippet?.channelTitle || channel.name),
+          ...(channel.thumbnail ? { channelThumbnail: channel.thumbnail } : {}),
           publishedAt,
           ...(isShort ? { isShort: true } : {}),
         });
@@ -2039,6 +2109,7 @@ export const youtubeService = {
         thumbnail,
         channelId: channel.id,
         channelTitle: decodeHtmlEntities(item.snippet?.channelTitle || channel.name),
+        ...(channel.thumbnail ? { channelThumbnail: channel.thumbnail } : {}),
         publishedAt: item.snippet?.publishedAt ?? '',
         ...(isShort ? { isShort: true } : {}),
       });
@@ -2070,6 +2141,8 @@ export const youtubeService = {
       id: ids.join(','),
       key: apiKey,
     });
+    // En paralelo con los detalles: el avatar no añade espera a la lista.
+    const channelThumbnailsPromise = fetchChannelThumbnailMap(videos, apiKey);
 
     try {
       const url = `${config.api.baseUrl}/videos?${params.toString()}`;
@@ -2103,7 +2176,7 @@ export const youtubeService = {
         });
       }
 
-      return videos
+      const enrichedVideos = videos
         .filter((v) => !detailsMap.get(v.id)?.isPrivate)
         .map((video) => {
           const details = detailsMap.get(video.id);
@@ -2129,8 +2202,16 @@ export const youtubeService = {
             ...(isShort ? { isShort: true } : {}),
           };
         });
+
+      return applyChannelThumbnails(
+        enrichedVideos,
+        await channelThumbnailsPromise
+      );
     } catch {
-      return await enrichVideosWithoutKey(videos);
+      return applyChannelThumbnails(
+        await enrichVideosWithoutKey(videos),
+        await channelThumbnailsPromise
+      );
     }
   },
 

@@ -31,12 +31,17 @@ function VideoCardComponent({
 }: VideoCardProps) {
   const { colors } = useThemeColors();
   const [imageError, setImageError] = useState(false);
+  const [avatarError, setAvatarError] = useState(false);
 
   // Las celdas de FlatList se reciclan: sin esto, un error de imagen de
   // un vídeo dejaba el fallback puesto en el siguiente vídeo de la celda.
   useEffect(() => {
     setImageError(false);
   }, [video.thumbnail]);
+
+  useEffect(() => {
+    setAvatarError(false);
+  }, [video.channelThumbnail]);
 
   // En lista no hace falta la miniatura máxima (1280px): hqdefault (480px)
   // se ve igual en la tarjeta y descarga/decodifica mucho más rápido.
@@ -100,6 +105,50 @@ function VideoCardComponent({
     !video.isShort && video.viewCount !== undefined
       ? formatViewCount(video.viewCount)
       : '';
+
+  const showChannelAvatar = Boolean(video.channelThumbnail && !avatarError);
+  const channelInitial = video.channelTitle
+    ? video.channelTitle.charAt(0).toUpperCase()
+    : '?';
+
+  // Foto de perfil circular junto al nombre del canal; si el vídeo no
+  // trae avatar o la imagen falla, la inicial ocupa el mismo hueco para
+  // que la fila no se desplace.
+  const channelContent = (
+    <View style={styles.channelRow}>
+      <View
+        style={[
+          styles.channelAvatarContainer,
+          { backgroundColor: colors.surfaceElevated },
+        ]}
+      >
+        {showChannelAvatar ? (
+          <Image
+            testID={`video-channel-avatar-${video.id}`}
+            source={{ uri: video.channelThumbnail }}
+            style={styles.channelAvatar}
+            resizeMode="cover"
+            fadeDuration={150}
+            accessible={false}
+            onError={() => setAvatarError(true)}
+          />
+        ) : (
+          <Text
+            testID={`video-channel-avatar-fallback-${video.id}`}
+            style={[styles.channelAvatarInitial, { color: colors.text }]}
+          >
+            {channelInitial}
+          </Text>
+        )}
+      </View>
+      <Text
+        numberOfLines={1}
+        style={[styles.channelName, { color: colors.textSecondary }]}
+      >
+        {video.channelTitle}
+      </Text>
+    </View>
+  );
 
   return (
     <Pressable
@@ -245,21 +294,12 @@ function VideoCardComponent({
               accessibilityLabel={`Ver canal ${video.channelTitle}`}
               onPress={handleChannelPress}
               hitSlop={6}
+              style={styles.channelPressable}
             >
-              <Text
-                numberOfLines={1}
-                style={[styles.channelName, { color: colors.textSecondary }]}
-              >
-                {video.channelTitle}
-              </Text>
+              {channelContent}
             </Pressable>
           ) : (
-            <Text
-              numberOfLines={1}
-              style={[styles.channelName, { color: colors.textSecondary }]}
-            >
-              {video.channelTitle}
-            </Text>
+            channelContent
           )}
 
           {viewsText ? (
@@ -395,6 +435,34 @@ const styles = StyleSheet.create({
     flexDirection: 'row',
     alignItems: 'center',
     flexWrap: 'wrap',
+  },
+  channelPressable: {
+    flexShrink: 1,
+    minWidth: 0,
+  },
+  channelRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: config.theme.spacing.sm,
+    flexShrink: 1,
+    minWidth: 0,
+  },
+  channelAvatarContainer: {
+    width: config.theme.sizes.channelAvatarXs,
+    height: config.theme.sizes.channelAvatarXs,
+    borderRadius: config.theme.radii.full,
+    overflow: 'hidden',
+    alignItems: 'center',
+    justifyContent: 'center',
+    flexShrink: 0,
+  },
+  channelAvatar: {
+    width: '100%',
+    height: '100%',
+  },
+  channelAvatarInitial: {
+    fontSize: config.theme.typography.fontSizes.xs,
+    fontWeight: config.theme.typography.fontWeights.semibold,
   },
   channelName: {
     fontSize: config.theme.typography.fontSizes.sm,

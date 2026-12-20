@@ -181,12 +181,16 @@ export default function ChannelProfileScreen() {
   const renderVideoItem = useCallback(
     ({ item }: ListRenderItemInfo<VideoItem>) => (
       <VideoCard
-        video={item}
+        video={
+          item.channelThumbnail || !channelThumbnail
+            ? item
+            : { ...item, channelThumbnail }
+        }
         progress={getProgress(item.id)}
         onPress={handleOpenVideo}
       />
     ),
-    [getProgress, handleOpenVideo]
+    [channelThumbnail, getProgress, handleOpenVideo]
   );
 
   const renderPlaylistItem = useCallback(
