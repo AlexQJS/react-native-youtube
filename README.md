@@ -26,7 +26,7 @@ A cross-platform mobile application (**Android & iOS**) built with **React Nativ
   - Minimize any playing video into a floating **Mini-Player** while navigating across tabs.
   - Auto-saves playback progress periodically (`10s`), on pause, and on exit.
   - **Sleep Timer** (`5m`, `15m`, `30m`, `1h`, `2h`, or `End of video`) with automatic screen lock support on Android (`DevicePolicyManager`).
-  - Expandable video description and **YouTube comments & replies** viewer.
+  - Expandable video description with detected `http://`, `https://` and `www.` links rendered as tappable links, plus a **YouTube comments & replies** viewer.
 
 ---
 
@@ -103,6 +103,7 @@ npm run web
     ├── components/
     │   ├── ChannelCard.tsx         # Channel item with avatar, stats, and follow button
     │   ├── FavoriteButton.tsx      # Reusable follow/unfollow button
+    │   ├── LinkedText.tsx          # Text with detected tappable URLs
     │   ├── PersistentPlayerHost.tsx# Fullscreen & floating mini-player container + comments
     │   ├── SplashScreen.tsx        # Animated brand splash screen
     │   ├── UIStates.tsx            # Skeletons, EmptyState, ErrorState, and OfflineBanner
@@ -121,7 +122,8 @@ npm run web
     │   └── youtube.ts              # Domain & API TypeScript interfaces
     ├── utils/
     │   ├── debounce.ts             # Cancellable debounce helper
-    │   └── format.ts               # Duration, date, view count & weekly analytics formatters
+    │   ├── format.ts               # Duration, date, view count & weekly analytics formatters
+    │   └── linkify.ts              # URL detection for tappable description links
     └── __tests__/                  # Jest unit & integration test suites
 ```
 

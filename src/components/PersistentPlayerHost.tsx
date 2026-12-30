@@ -28,6 +28,7 @@ import {
   formatRelativeDate,
   formatViewCount,
 } from '../utils/format';
+import { LinkedText } from './LinkedText';
 import { VideoPlayer } from './VideoPlayer';
 
 export interface PersistentPlayerHostProps {
@@ -602,8 +603,10 @@ export function PersistentPlayerHost({
                 },
               ]}
             >
-              <Text
+              <LinkedText
                 testID="video-description-text"
+                text={description}
+                linkColor={colors.primary}
                 numberOfLines={
                   isDescriptionExpanded
                     ? undefined
@@ -613,9 +616,7 @@ export function PersistentPlayerHost({
                   styles.descriptionText,
                   { color: colors.textSecondary },
                 ]}
-              >
-                {description}
-              </Text>
+              />
 
               <Pressable
                 testID="description-toggle-button"
